@@ -4,7 +4,6 @@
 import os
 import sys
 import argparse
-import glob
 import joblib
 import numpy as np
 import pandas as pd
@@ -18,7 +17,7 @@ if BASE_DIR not in sys.path:
 # ============================================================
 # КОНСТАНТЫ
 # ============================================================
-MODELS_PATH = os.path.join(BASE_DIR, "models")
+MODEL_PATH = os.path.join(BASE_DIR, "models", "best_model.joblib")
 SEP = ";"
 ENCODING = "utf-8"
 TARGET_COL = "rent_rub"
@@ -33,72 +32,15 @@ def clean_target_series(s):
     return pd.to_numeric(s_clean, errors="coerce")
 
 
-def find_best_model_path():
+def predict(model, X_raw):
     """
-    Ищем файл лучшей модели в MODELS_PATH.
-    Приоритет: best_model.joblib, иначе — единственный *_model*.joblib.
+    Принимает сырой DataFrame и сразу возвращает прогноз в рублях.
+    (Вся предобработка и обратное преобразование expm1 уже внутри единого Pipeline.)
     """
-    preferred = os.path.join(MODELS_PATH, "best_model.joblib")
-    if os.path.exists(preferred):
-        return preferred
-
-    candidates = sorted(glob.glob(os.path.join(MODELS_PATH, "*model*.joblib")))
-    candidates = [c for c in candidates if "meta" not in os.path.basename(c).lower()]
-    if not candidates:
-        raise FileNotFoundError(f"Не найдена сохранённая модель в {MODELS_PATH}")
-    return candidates[0]
-
-
-def load_artifacts():
-    """Загружаем лучшую модель, метаданные и соответствующий пайплайн предобработки."""
-    model_path = find_best_model_path()
-
-    meta_path = os.path.join(MODELS_PATH, "model_meta.joblib")
-    meta = joblib.load(meta_path) if os.path.exists(meta_path) else {}
-
-    # Подтягиваем нужный пайплайн из метаданных (по умолчанию — preprocessing_scaled.joblib)
-    prep_variant = meta.get("preprocessing_variant", "preprocessing_scaled.joblib")
-    if not prep_variant.endswith(".joblib"):
-        prep_variant += ".joblib"
-
-    prep_path = os.path.join(MODELS_PATH, prep_variant)
-    if not os.path.exists(prep_path):
-        fallback_path = os.path.join(MODELS_PATH, "preprocessing_scaled.joblib")
-        if os.path.exists(fallback_path):
-            prep_path = fallback_path
-        else:
-            raise FileNotFoundError(f"Не найден пайплайн предобработки: {prep_path}")
-
-    model = joblib.load(model_path)
-    prep = joblib.load(prep_path)
-
-    print(f"✅ Модель загружена:        {model_path}")
-    print(f"✅ Предобработка загружена: {prep_path}")
-    if meta:
-        print(f"   Модель по метаданным:    {meta.get('best_model')}")
-        print(f"   Вариант предобработки:   {meta.get('preprocessing_variant')}")
-        print(f"   Лог-трансформация таргета: {meta.get('is_log_transformed')}")
-
-    return model, prep, meta
-
-
-def predict(model, prep, X_raw, is_log):
-    """
-    Функция предсказания.
-    Возвращает неотрицательные предсказания в исходных единицах (руб.).
-    """
-    X_proc = prep.transform(X_raw)
-    X_proc = np.asarray(X_proc, dtype=np.float64)
-
-    pred = model.predict(X_proc)
+    pred = model.predict(X_raw)
     if pred.ndim > 1:
         pred = pred.ravel()
-
-    if is_log:
-        pred = np.expm1(pred)
-
-    pred = np.clip(pred, 0, None)
-    return pred
+    return np.clip(pred, 0, None)
 
 
 # ============================================================
@@ -118,9 +60,12 @@ def main():
     if not os.path.exists(test_path):
         raise FileNotFoundError(f"Тестовый файл не найден: {test_path}")
 
-    # ---------- 1. Загрузка артефактов ----------
-    model, prep, meta = load_artifacts()
-    is_log = bool(meta.get("is_log_transformed", False))
+    if not os.path.exists(MODEL_PATH):
+        raise FileNotFoundError(f"Не найден файл единой модели: {MODEL_PATH}")
+
+    # ---------- 1. Загрузка единого Pipeline ----------
+    model = joblib.load(MODEL_PATH)
+    print(f"✅ Единый Pipeline загружен: {MODEL_PATH}")
 
     # ---------- 2. Загрузка теста ----------
     test_raw = pd.read_csv(test_path, sep=SEP, encoding=ENCODING, dtype=str)
@@ -139,7 +84,7 @@ def main():
 
     # ---------- 3. Предсказания ----------
     print("🔮 Получаем предсказания...")
-    y_pred_all = predict(model, prep, X_test, is_log)
+    y_pred_all = predict(model, X_test)
 
     # ---------- 4. Метрики ----------
     if has_target and mask.any():
